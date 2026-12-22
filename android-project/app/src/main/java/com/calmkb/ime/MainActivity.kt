@@ -33,8 +33,16 @@ import com.calmkb.ime.voice.MoonshineDictationEngine
 import com.calmkb.ime.voice.VoiceModel
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import java.lang.ref.WeakReference
 
 class MainActivity : AppCompatActivity() {
+
+    // Shared across activity instances so a running download survives rotation
+    private companion object {
+        var downloadingModelId: String? = null
+        var downloadProgressPct: Int = 0
+        var visibleScreen: WeakReference<MainActivity>? = null
+    }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var dictationEngine: MoonshineDictationEngine
@@ -42,8 +50,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var appearancePrefs: KeyboardAppearancePrefs
     private lateinit var setupPrefs: SetupPrefs
 
-    private var downloadingModelId: String? = null
-    private var downloadProgressPct: Int = 0
     private var isSetupVisible: Boolean = false
     private var setupStep: Int = 1
     private var appReady: Boolean = false
@@ -104,6 +110,7 @@ class MainActivity : AppCompatActivity() {
                 refreshModelCard()
                 refreshAppearanceCards()
                 appReady = true
+                visibleScreen = WeakReference(this)
 
                 binding.loadingOverlay.animate()
                     .alpha(0f)
@@ -600,38 +607,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startModelDownload(model: VoiceModel) {
+        if (downloadingModelId != null) {
+            Toast.makeText(this, "Wait for the current download to finish", Toast.LENGTH_SHORT).show()
+            return
+        }
         downloadingModelId = model.id
         downloadProgressPct = 0
-        binding.btnModelAction.isEnabled = false
-        binding.modelProgress.visibility = View.VISIBLE
-        binding.modelProgress.progress = 0
-        if (isSetupVisible && setupStep == 5) renderSetupStep()
+        showDownloadState()
 
         dictationEngine.downloadModel(
             model = model,
             onProgress = { pct ->
                 downloadProgressPct = pct
-                if (dictationEngine.getSelectedModel().id == model.id) {
-                    binding.modelProgress.setProgressCompat(pct, true)
-                }
-                if (isSetupVisible && setupStep == 5) renderSetupStep()
+                visibleScreen?.get()?.showDownloadState()
             },
             onComplete = {
                 downloadingModelId = null
                 downloadProgressPct = 0
-                binding.btnModelAction.isEnabled = true
-                refreshModelCard()
-                if (isSetupVisible && setupStep == 5) renderSetupStep()
+                visibleScreen?.get()?.showDownloadState()
             },
             onError = { message ->
                 downloadingModelId = null
                 downloadProgressPct = 0
-                binding.btnModelAction.isEnabled = true
-                refreshModelCard()
-                if (isSetupVisible && setupStep == 5) renderSetupStep()
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                visibleScreen?.get()?.let { screen ->
+                    screen.showDownloadState()
+                    Toast.makeText(screen, message, Toast.LENGTH_LONG).show()
+                }
             }
         )
+    }
+
+    private fun showDownloadState() {
+        if (isDestroyed) return
+        refreshModelCard()
+        if (isSetupVisible && setupStep == 5) renderSetupStep()
     }
 
     private fun refreshModelCard() {
@@ -647,6 +656,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.modelProgress.visibility = if (isDownloading) View.VISIBLE else View.GONE
+        if (isDownloading) binding.modelProgress.setProgressCompat(downloadProgressPct, false)
         binding.btnModelAction.isEnabled = !isDownloading
 
         if (isDownloaded) {

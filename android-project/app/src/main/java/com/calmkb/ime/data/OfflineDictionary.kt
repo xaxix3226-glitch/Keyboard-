@@ -4,7 +4,6 @@ import android.content.Context
 import com.calmkb.ime.R
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import kotlin.math.min
 
 /**
  * Offline English word suggestions and lightweight autocorrect engine.
@@ -12,7 +11,6 @@ import kotlin.math.min
 class OfflineDictionary(context: Context) {
 
     private val words: List<String>
-    private val wordSet: HashSet<String>
     private val commonCorrections = mapOf(
         "teh" to "the",
         "recieve" to "receive",
@@ -28,8 +26,6 @@ class OfflineDictionary(context: Context) {
         "thsi" to "this",
         "fo" to "of",
         "dont" to "don't",
-        "cant" to "can't",
-        "wont" to "won't",
         "didnt" to "didn't",
         "doesnt" to "doesn't",
         "isnt" to "isn't",
@@ -37,7 +33,6 @@ class OfflineDictionary(context: Context) {
         "arent" to "aren't",
         "im" to "I'm",
         "ive" to "I've",
-        "ill" to "I'll",
         "youre" to "you're",
         "theyre" to "they're",
         "weve" to "we've",
@@ -58,7 +53,6 @@ class OfflineDictionary(context: Context) {
             }
         }
         words = loaded
-        wordSet = HashSet(loaded)
     }
 
     fun suggest(prefix: String, limit: Int = 3): List<String> {
@@ -75,33 +69,12 @@ class OfflineDictionary(context: Context) {
             }
         }
 
-        if (clean.length >= 3 && !wordSet.contains(clean)) {
-            autocorrect(prefix)?.let { results.add(it) }
-        }
-
         return results.toList().take(limit)
     }
 
-    fun autocorrect(word: String): String? {
-        if (word.length < 2) return null
-        val lower = word.lowercase()
-        commonCorrections[lower]?.let { return matchCase(it, word) }
-        if (wordSet.contains(lower)) return null
-
-        var bestWord: String? = null
-        var bestDistance = if (lower.length <= 4) 1 else 2
-
-        for (candidate in words) {
-            if (kotlin.math.abs(candidate.length - lower.length) > bestDistance) continue
-            val dist = levenshtein(lower, candidate, bestDistance)
-            if (dist <= bestDistance) {
-                bestDistance = dist
-                bestWord = candidate
-                if (dist == 1) break
-            }
-        }
-        return bestWord?.let { matchCase(it, word) }
-    }
+    /** Only fixes known typos: the word list is too small to guess at anything else safely. */
+    fun autocorrect(word: String): String? =
+        commonCorrections[word.lowercase()]?.let { matchCase(it, word) }
 
     private fun matchCase(target: String, source: String): String {
         if (source.isEmpty()) return target
@@ -111,26 +84,5 @@ class OfflineDictionary(context: Context) {
             source.first().isUpperCase() -> target.replaceFirstChar { it.uppercase() }
             else -> target
         }
-    }
-
-    private fun levenshtein(a: String, b: String, maxDist: Int): Int {
-        val n = a.length
-        val m = b.length
-        var prev = IntArray(m + 1) { it }
-        var curr = IntArray(m + 1)
-        for (i in 1..n) {
-            curr[0] = i
-            var rowMin = curr[0]
-            for (j in 1..m) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                curr[j] = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
-                if (curr[j] < rowMin) rowMin = curr[j]
-            }
-            if (rowMin > maxDist) return maxDist + 1
-            val tmp = prev
-            prev = curr
-            curr = tmp
-        }
-        return prev[m]
     }
 }

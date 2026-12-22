@@ -11,6 +11,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.icu.text.BreakIterator
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -116,6 +117,10 @@ class CalmKeyboardService : InputMethodService() {
     private var vibrationEnabled: Boolean = true
     private var suppressNextClipRecord: Boolean = false
     private var isPasswordField: Boolean = false
+    // Passwords, email and web addresses: type exactly what is pressed
+    private var isLiteralField: Boolean = false
+    // Set when the keyboard closes mid-dictation, so late text never lands in another field
+    private var dropDictationText: Boolean = false
     private var activeNumberPadKind: NumberPadKind = NumberPadKind.NONE
 
     private val letterKeys = ArrayList<KeyboardKeyView>()
@@ -144,6 +149,11 @@ class CalmKeyboardService : InputMethodService() {
         if (clip.description.label?.toString() == ClipboardHistoryStore.DICTATION_CLIP_LABEL) {
             return@OnPrimaryClipChangedListener
         }
+        // Key is ClipDescription.EXTRA_IS_SENSITIVE (a constant only from API 33)
+        if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) {
+            return@OnPrimaryClipChangedListener
+        }
+        if (isPasswordField) return@OnPrimaryClipChangedListener
         if (clip.itemCount > 0) {
             val text = clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
             if (text.isNotBlank()) {
@@ -155,14 +165,14 @@ class CalmKeyboardService : InputMethodService() {
 
     private val dictationListener = object : MoonshineDictationEngine.Listener {
         override fun onPartialSentence(activePartial: String) {
+            if (dropDictationText) return
             val ic = currentInputConnection ?: return
             ic.setComposingText(activePartial, 1)
             refreshTopBar()
         }
 
         override fun onSentenceCommitted(sentence: String, fullTranscript: String) {
-            val ic = currentInputConnection ?: return
-            ic.commitText("$sentence ", 1)
+            if (!dropDictationText) currentInputConnection?.commitText("$sentence ", 1)
             if (fullTranscript.isNotEmpty()) {
                 lastDictationTranscript = fullTranscript
             }
@@ -171,7 +181,7 @@ class CalmKeyboardService : InputMethodService() {
 
         override fun onFinalTranscript(transcript: String) {
             // Final text is committed BEFORE MoonshineDictationEngine flips state back to IDLE
-            currentInputConnection?.finishComposingText()
+            if (!dropDictationText) currentInputConnection?.finishComposingText()
             if (transcript.isNotEmpty()) {
                 lastDictationTranscript = transcript
             }
@@ -184,6 +194,7 @@ class CalmKeyboardService : InputMethodService() {
 
         override fun onStateChanged(state: MoonshineDictationEngine.State) {
             dictationState = state
+            if (state == MoonshineDictationEngine.State.IDLE) dropDictationText = false
             when (state) {
                 MoonshineDictationEngine.State.LISTENING -> ribbonView.setMode(EdgeLightRibbonView.Mode.LISTENING)
                 MoonshineDictationEngine.State.DRAINING -> ribbonView.setMode(EdgeLightRibbonView.Mode.FINISHING)
@@ -270,6 +281,7 @@ class CalmKeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         isPasswordField = checkIsPasswordField(info)
+        isLiteralField = isPasswordField || checkIsAddressField(info)
         activeNumberPadKind = detectNumberPadKind(info)
         dictationEngine.warmUpInBackground()
         applyAppearanceSettings()
@@ -286,8 +298,21 @@ class CalmKeyboardService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        stopDictationOnClose()
         keyPopup.dismiss()
         mainHandler.removeCallbacks(backspaceRepeatRunnable)
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        stopDictationOnClose()
+    }
+
+    private fun stopDictationOnClose() {
+        if (dictationState == MoonshineDictationEngine.State.IDLE) return
+        dropDictationText = true
+        // Does nothing if recording has already stopped
+        dictationEngine.stop(dictationListener)
     }
 
     override fun onUpdateSelection(
@@ -345,6 +370,17 @@ class CalmKeyboardService : InputMethodService() {
                 variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
             InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
+    private fun checkIsAddressField(info: EditorInfo?): Boolean {
+        val inputType = info?.inputType ?: return false
+        if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        return when (inputType and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI -> true
             else -> false
         }
     }
@@ -1216,14 +1252,14 @@ class CalmKeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val selected = ic.getSelectedText(0)?.toString()
         ic.performContextMenuAction(android.R.id.copy)
-        if (!selected.isNullOrBlank()) clipboardStore.add(selected)
+        if (!isPasswordField && !selected.isNullOrBlank()) clipboardStore.add(selected)
     }
 
     private fun performNormalCut() {
         val ic = currentInputConnection ?: return
         val selected = ic.getSelectedText(0)?.toString()
         ic.performContextMenuAction(android.R.id.cut)
-        if (!selected.isNullOrBlank()) clipboardStore.add(selected)
+        if (!isPasswordField && !selected.isNullOrBlank()) clipboardStore.add(selected)
     }
 
     private fun createKeyColumn(): LinearLayout = LinearLayout(this).apply {
@@ -1463,8 +1499,22 @@ class CalmKeyboardService : InputMethodService() {
     private fun performBackspace() {
         val ic = currentInputConnection ?: return
         val selected = ic.getSelectedText(0)
-        if (!selected.isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingText(1, 0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingText(lastCharacterLength(ic.getTextBeforeCursor(32, 0)), 0)
+        }
         refreshTopBar()
+    }
+
+    /** UTF-16 length of the last visible character, so emoji are deleted whole. */
+    private fun lastCharacterLength(before: CharSequence?): Int {
+        if (before.isNullOrEmpty()) return 1
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(before.toString())
+        val end = iterator.last()
+        val start = iterator.previous()
+        return if (start == BreakIterator.DONE) 1 else end - start
     }
 
     private fun commitText(text: String) {
@@ -1485,7 +1535,8 @@ class CalmKeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val info = currentInputEditorInfo
         val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        if (actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
+        val noEnterAction = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+        if (!noEnterAction && actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
             ic.performEditorAction(actionId)
         } else {
             ic.commitText("\n", 1)
@@ -1510,7 +1561,7 @@ class CalmKeyboardService : InputMethodService() {
     }
 
     private fun learnCommittedWord(word: String) {
-        if (isPasswordField || word.isBlank()) return
+        if (isLiteralField || word.isBlank()) return
         val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
         val withoutCurrent = before.removeSuffix(word).trimEnd()
         val prevWord = Regex("([A-Za-z']+)$").find(withoutCurrent)?.value.orEmpty()
@@ -1532,7 +1583,7 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun applyAutocorrectBeforeSeparator(): String {
         val word = getCurrentWordBeforeCursor()
-        if (word.length < 2) return word
+        if (isLiteralField || word.length < 2) return word
         val correction = dictionary.autocorrect(word) ?: return word
         if (correction != word) {
             val ic = currentInputConnection ?: return word
@@ -1558,7 +1609,7 @@ class CalmKeyboardService : InputMethodService() {
         val shouldCap = before.isEmpty() ||
             before.endsWith("\n") ||
             Regex("[.!?]\\s+$").containsMatchIn(before)
-        val next = if (shouldCap) ShiftMode.SHIFT else ShiftMode.OFF
+        val next = if (shouldCap && !isLiteralField) ShiftMode.SHIFT else ShiftMode.OFF
         if (shiftMode != next) {
             shiftMode = next
             updateLetterKeyCase()
