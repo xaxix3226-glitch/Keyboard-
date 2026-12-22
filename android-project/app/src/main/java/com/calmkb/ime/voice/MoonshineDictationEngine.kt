@@ -165,8 +165,11 @@ class MoonshineDictationEngine(private val context: Context) {
                 if (!dir.exists()) dir.mkdirs()
 
                 mainHandler.post { onProgress(4) }
-                AssetDownloader().ensureModelPresent(dir, spec) { progress ->
-                    val pct = (progress * 100.0).toInt().coerceIn(4, 99)
+                AssetDownloader().ensureModelPresent(dir, spec) { _, index, total, done, size ->
+                    // Overall progress: files before this one plus the fraction of the current file
+                    val fileFraction = if (size > 0L) done.toDouble() / size else 0.0
+                    val overall = (index + fileFraction) / total.coerceAtLeast(1)
+                    val pct = (overall * 100.0).toInt().coerceIn(4, 99)
                     mainHandler.post { onProgress(pct) }
                 }
                 mainHandler.post {
