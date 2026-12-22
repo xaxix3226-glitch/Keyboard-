@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CalmKeys</string>
+    <string name="ime_name">CalmKeys Keyboard</string>
+    <string name="subtype_en_us">English (US)</string>
+
+    <string name="enable_keyboard">1. Enable keyboard</string>
+    <string name="select_keyboard">2. Switch to this keyboard</string>
+    <string name="mic_permission">Microphone permission</string>
+    <string name="clear_learned_words">Clear learned words</string>
+    <string name="learned_words_cleared">Learned words cleared</string>
+    <string name="model_fast">Fast</string>
+    <string name="model_accurate">Accurate</string>
+    <string name="model_fast_size">~45 MB</string>
+    <string name="model_accurate_size">~170 MB</string>
+    <string name="download_model">Download</string>
+    <string name="delete_model">Delete</string>
+    <string name="model_ready">Downloaded</string>
+    <string name="choose_voice_model">Voice model</string>
+    <string name="test_input_hint">Type or dictate here…</string>
+
+    <string name="copy_transcript">Copy transcript</string>
+    <string name="listening">Listening…</string>
+    <string name="finishing">Finishing…</string>
+
+    <string name="select_all">Select all</string>
+    <string name="copy">Copy</string>
+    <string name="cut">Cut</string>
+    <string name="paste">Paste</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="clipboard_history">Clipboard history</string>
+    <string name="back">Back</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="delete">Delete</string>
+    <string name="vibration">Vibration</string>
+    <string name="empty_clipboard">No copied text yet</string>
+    <string name="run_setup_again">Run setup again</string>
+    <string name="next">Next</string>
+    <string name="skip">Skip</string>
+    <string name="finish">Finish</string>
+</resources>

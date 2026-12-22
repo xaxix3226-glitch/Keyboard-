@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_canvas">#0F1416</color>
+    <color name="bg_surface">#151C20</color>
+    <color name="bg_keyboard">#12181B</color>
+    <color name="bg_top_bar">#161E22</color>
+    <color name="bg_key">#212C32</color>
+    <color name="bg_key_alt">#182125</color>
+    <color name="bg_key_pressed">#2A3940</color>
+    <color name="bg_popup">#27343B</color>
+    <color name="stroke_subtle">#27343A</color>
+    <color name="text_primary">#E5EDEF</color>
+    <color name="text_secondary">#8EA3AA</color>
+    <color name="text_hint">#667B82</color>
+    <color name="accent_teal">#2DD4BF</color>
+    <color name="accent_teal_dark">#14B8A6</color>
+    <color name="accent_teal_soft">#242DD4BF</color>
+    <color name="text_on_teal">#082421</color>
+</resources>

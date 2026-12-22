@@ -1,0 +1,6 @@
+{
+  "name": "CalmKeys Android IME",
+  "description": "Native Android Kotlin InputMethodService keyboard with offline English suggestions, clipboard history, editing tools, and Moonshine streaming voice dictation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

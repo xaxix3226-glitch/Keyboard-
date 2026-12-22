@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #0f1416;
+  --color-surface: #151c20;
+  --color-surface-raised: #1c252a;
+  --color-surface-key: #212c32;
+  --color-surface-key-alt: #182125;
+  --color-surface-pressed: #2a3940;
+  --color-line: #27343a;
+  --color-line-subtle: #1e282d;
+  --color-ink: #e5edef;
+  --color-ink-muted: #8ea3aa;
+  --color-ink-subtle: #667b82;
+  --color-teal: #2dd4bf;
+  --color-teal-strong: #14b8a6;
+  --color-teal-soft: rgba(45, 212, 191, 0.14);
+}
+
+:root {
+  color-scheme: dark;
+  background-color: #0f1416;
+  color: #e5edef;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #0f1416;
+  color: #e5edef;
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Quiet slim scrollbars for code viewer and clipboard list */
+.calm-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.calm-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.calm-scroll::-webkit-scrollbar-thumb {
+  background: #27343a;
+  border-radius: 999px;
+}
+.calm-scroll::-webkit-scrollbar-thumb:hover {
+  background: #33454d;
+}
