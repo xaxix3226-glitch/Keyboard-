@@ -323,7 +323,8 @@ class CalmKeyboardService : InputMethodService() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             totalHeightPx
         )
-        outerOverlay.layoutParams = ViewGroup.LayoutParams(
+        // The IME's parent frame needs margin-capable params; plain ViewGroup.LayoutParams crashes on measure
+        outerOverlay.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             totalHeightPx
         )
