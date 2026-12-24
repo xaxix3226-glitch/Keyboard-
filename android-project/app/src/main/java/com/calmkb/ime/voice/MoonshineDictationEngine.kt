@@ -140,6 +140,9 @@ class MoonshineDictationEngine(private val context: Context) {
             ("frontend.model.ort" in fileNames && "frontend.weights.ort" in fileNames)
         return hasFrontend &&
             "encoder.ort" in fileNames &&
+            "adapter.ort" in fileNames &&
+            "cross_kv.ort" in fileNames &&
+            "streaming_config.json" in fileNames &&
             "decoder_kv.ort" in fileNames &&
             "tokenizer.bin" in fileNames
     }
@@ -399,9 +402,8 @@ class MoonshineDictationEngine(private val context: Context) {
                 return existing
             }
 
-            // Explicitly locked to English ("en") with zero language detection
+            // English comes from the model files; the library rejects a "language" option here
             val options = listOf(
-                TranscriberOption("language", VoiceModel.LANGUAGE_CODE),
                 TranscriberOption("max_tokens_per_second", "13.0"),
                 TranscriberOption("return_audio_data", "false"),
                 TranscriberOption("decode_incomplete_lines", "true")

@@ -21,6 +21,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.InputType
 import android.text.TextUtils
+import com.calmkb.ime.data.SpellChecker
+import com.calmkb.ime.data.MyWords
+import android.widget.HorizontalScrollView
+import android.view.inputmethod.ExtractedTextRequest
+import android.text.style.SuggestionSpan
+import android.text.SpannableString
+import android.text.Spannable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -91,6 +98,11 @@ class CalmKeyboardService : InputMethodService() {
     private lateinit var clipboardManager: ClipboardManager
     private lateinit var dictionary: OfflineDictionary
     private lateinit var wordLearner: UserWordLearner
+    private lateinit var spellChecker: SpellChecker
+    private lateinit var myWords: MyWords
+    private lateinit var fixButton: TextView
+    // Last "fix all", so a second press can put the original text back
+    private var lastFix: Fix? = null
     private lateinit var appearancePrefs: KeyboardAppearancePrefs
     private lateinit var keyPopup: KeyPreviewPopup
     private lateinit var dictationEngine: MoonshineDictationEngine
@@ -222,6 +234,8 @@ class CalmKeyboardService : InputMethodService() {
         clipboardManager.addPrimaryClipChangedListener(clipChangedListener)
         dictionary = OfflineDictionary(this)
         wordLearner = UserWordLearner(this)
+        spellChecker = SpellChecker(this)
+        myWords = MyWords(this)
         appearancePrefs = KeyboardAppearancePrefs(this)
         keyPopup = KeyPreviewPopup(this)
         dictationEngine = MoonshineDictationEngine(this)
@@ -282,6 +296,7 @@ class CalmKeyboardService : InputMethodService() {
         super.onStartInputView(info, restarting)
         isPasswordField = checkIsPasswordField(info)
         isLiteralField = isPasswordField || checkIsAddressField(info)
+        lastFix = null
         activeNumberPadKind = detectNumberPadKind(info)
         dictationEngine.warmUpInBackground()
         applyAppearanceSettings()
@@ -482,7 +497,20 @@ class CalmKeyboardService : InputMethodService() {
         }
 
         bar.addView(menuButton)
+        fixButton = TextView(this).apply {
+            text = FIX_LABEL
+            setTextColor(currentTheme.glyphMutedColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34))
+            setOnClickListener {
+                vibrateLight()
+                toggleFixAll()
+            }
+        }
+
         bar.addView(topBarCenter)
+        bar.addView(fixButton)
         bar.addView(micButton)
         return bar
     }
@@ -519,6 +547,9 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun refreshTopBar() {
         topBarCenter.removeAllViews()
+        fixButton.visibility = if (isLiteralField) View.GONE else View.VISIBLE
+        fixButton.text = if (lastFix == null) FIX_LABEL else UNDO_LABEL
+        fixButton.setTextColor(currentTheme.glyphMutedColor)
 
         // Never show suggestions, transcript buttons, or mic in PIN / password fields
         if (isPasswordField) {
@@ -554,6 +585,8 @@ class CalmKeyboardService : InputMethodService() {
             topBarCenter.addView(statusText(topBarMessage))
             return
         }
+
+        if (showSpellingChips()) return
 
         if (lastDictationTranscript.isNotEmpty()) {
             val copyBtn = TextView(this).apply {
@@ -596,6 +629,143 @@ class CalmKeyboardService : InputMethodService() {
             }
             topBarCenter.addView(chip)
         }
+    }
+
+    private fun isMisspelled(word: String): Boolean =
+        !isLiteralField && !spellChecker.isCorrect(word) && !myWords.contains(word)
+
+    /** Replacement chips for a misspelled word at the cursor. Returns false if there is nothing to show. */
+    private fun showSpellingChips(): Boolean {
+        val ic = currentInputConnection ?: return false
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return false
+        val before = TRAILING_WORD.find(ic.getTextBeforeCursor(32, 0) ?: "")?.value.orEmpty()
+        val after = LEADING_WORD.find(ic.getTextAfterCursor(32, 0) ?: "")?.value.orEmpty()
+        val word = before + after
+        if (!isMisspelled(word)) return false
+        // While still typing at the end of a word, leave completions alone
+        if (after.isEmpty() && buildLearnedSuggestions(word, 1).isNotEmpty()) return false
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun chip(label: String, color: Int, onTap: () -> Unit) = row.addView(TextView(this).apply {
+            text = label
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40))
+            setOnClickListener {
+                vibrateLight()
+                onTap()
+            }
+        })
+        chip("+ Save \"$word\"", currentTheme.enterFill) {
+            myWords.add(word)
+            refreshTopBar()
+        }
+        // The full search is only worth it once the cursor is inside the word or the word looks finished
+        if (after.isNotEmpty() || before.length >= 4) {
+            spellChecker.suggestions(word, 6).forEach { replacement ->
+                chip(replacement, currentTheme.glyphColor) {
+                    currentInputConnection?.let {
+                        it.beginBatchEdit()
+                        it.deleteSurroundingText(before.length, after.length)
+                        it.commitText(replacement, 1)
+                        it.endBatchEdit()
+                    }
+                    refreshTopBar()
+                }
+            }
+        }
+        topBarCenter.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        })
+        return true
+    }
+
+    /** Re-commits the word before the cursor with a spelling underline (in apps that support it). */
+    private fun underlineIfMisspelled(word: String) {
+        if (!isMisspelled(word)) return
+        val ic = currentInputConnection ?: return
+        val span = SuggestionSpan(
+            this,
+            spellChecker.suggestions(word, SuggestionSpan.SUGGESTIONS_MAX_SIZE).toTypedArray(),
+            SuggestionSpan.FLAG_MISSPELLED or SuggestionSpan.FLAG_EASY_CORRECT
+        )
+        val marked = SpannableString(word).apply {
+            setSpan(span, 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(word.length, 0)
+        ic.commitText(marked, 1)
+        ic.endBatchEdit()
+    }
+
+    private class Fix(val start: Int, val original: String, val fixed: String, val edits: List<Edit>)
+
+    private class Edit(val at: Int, val old: String, val new: String)
+
+    /** First press corrects every misspelled word in the text box; the next press undoes it. */
+    private fun toggleFixAll() {
+        if (isLiteralField || dictationState != MoonshineDictationEngine.State.IDLE) return
+        val ic = currentInputConnection ?: return
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+        if (extracted?.text == null) {
+            showTransientTopBarMessage("This app doesn't allow Fix all")
+            return
+        }
+        val text = extracted.text.toString()
+        val start = extracted.startOffset
+
+        val previous = lastFix
+        lastFix = null
+        if (previous != null && previous.start == start && previous.fixed == text) {
+            // Positions of the new words in the corrected text
+            var shift = 0
+            val undo = previous.edits.map { edit ->
+                Edit(edit.at + shift, edit.new, edit.old).also { shift += edit.new.length - edit.old.length }
+            }
+            applyEdits(start, text, undo)
+            showTransientTopBarMessage("Undone")
+            return
+        }
+
+        val edits = ANY_WORD.findAll(text).mapNotNull { match ->
+            val word = match.value.trim('\'')
+            val at = match.range.first + match.value.indexOf(word)
+            // Capitalised words mid-sentence are usually names, so leave them
+            val lead = text.substring(0, at).trimEnd()
+            val startsSentence = lead.isEmpty() || lead.last() in ".!?" || text.getOrNull(at - 1) == '\n'
+            if (word.isEmpty() || (word[0].isUpperCase() && !startsSentence) || !isMisspelled(word)) {
+                null
+            } else {
+                spellChecker.suggestions(word, 1).firstOrNull()?.let { Edit(at, word, it) }
+            }
+        }.toList()
+
+        if (edits.isEmpty()) {
+            showTransientTopBarMessage("Nothing to fix")
+            return
+        }
+        val fixed = StringBuilder(text)
+        edits.asReversed().forEach { fixed.replace(it.at, it.at + it.old.length, it.new) }
+        applyEdits(start, text, edits)
+        lastFix = Fix(start, text, fixed.toString(), edits)
+        showTransientTopBarMessage("Fixed ${edits.size}. Press ↶ to undo")
+    }
+
+    /** Replaces from the end backwards so earlier positions stay valid. */
+    private fun applyEdits(start: Int, text: String, edits: List<Edit>) {
+        val ic = currentInputConnection ?: return
+        var end = start + text.length
+        ic.beginBatchEdit()
+        edits.asReversed().forEach { edit ->
+            ic.setSelection(start + edit.at, start + edit.at + edit.old.length)
+            ic.commitText(edit.new, 1)
+            end += edit.new.length - edit.old.length
+        }
+        ic.setSelection(end, end)
+        ic.endBatchEdit()
     }
 
     private fun buildLearnedSuggestions(currentWord: String, limit: Int): List<String> {
@@ -1391,6 +1561,7 @@ class CalmKeyboardService : InputMethodService() {
                         if (primary == "." || primary == ",") {
                             val corrected = applyAutocorrectBeforeSeparator()
                             learnCommittedWord(corrected)
+                            underlineIfMisspelled(corrected)
                         }
                         commitText(primary)
                         if (primary == ".") updateAutoCapitalize()
@@ -1525,6 +1696,7 @@ class CalmKeyboardService : InputMethodService() {
     private fun handleSpacePress() {
         val committedWord = applyAutocorrectBeforeSeparator()
         learnCommittedWord(committedWord)
+        underlineIfMisspelled(committedWord)
         commitText(" ")
         updateAutoCapitalize()
     }
@@ -1532,6 +1704,7 @@ class CalmKeyboardService : InputMethodService() {
     private fun handleEnterPress() {
         val committedWord = applyAutocorrectBeforeSeparator()
         learnCommittedWord(committedWord)
+        underlineIfMisspelled(committedWord)
         val ic = currentInputConnection ?: return
         val info = currentInputEditorInfo
         val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
@@ -1561,7 +1734,7 @@ class CalmKeyboardService : InputMethodService() {
     }
 
     private fun learnCommittedWord(word: String) {
-        if (isLiteralField || word.isBlank()) return
+        if (isLiteralField || word.isBlank() || isMisspelled(word)) return
         val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
         val withoutCurrent = before.removeSuffix(word).trimEnd()
         val prevWord = Regex("([A-Za-z']+)$").find(withoutCurrent)?.value.orEmpty()
@@ -1583,7 +1756,7 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun applyAutocorrectBeforeSeparator(): String {
         val word = getCurrentWordBeforeCursor()
-        if (isLiteralField || word.length < 2) return word
+        if (isLiteralField || word.length < 2 || myWords.contains(word)) return word
         val correction = dictionary.autocorrect(word) ?: return word
         if (correction != word) {
             val ic = currentInputConnection ?: return word
@@ -1652,6 +1825,11 @@ class CalmKeyboardService : InputMethodService() {
         private const val PREFS_SETTINGS = "calmkeys_settings"
         private const val KEY_VIBRATION = "vibration_enabled"
         private const val LONG_PRESS_MS = 380L
+        private const val FIX_LABEL = "✓A"
+        private const val UNDO_LABEL = "↶"
+        private val TRAILING_WORD = Regex("[\\p{L}\\p{M}']+$")
+        private val LEADING_WORD = Regex("^[\\p{L}\\p{M}']+")
+        private val ANY_WORD = Regex("(?<![\\p{L}\\p{M}\\p{N}@./_#'])[\\p{L}\\p{M}']+(?![\\p{L}\\p{M}\\p{N}@/_'])(?!\\.[\\p{L}\\p{N}])")
 
         private val NUMBERS = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
 

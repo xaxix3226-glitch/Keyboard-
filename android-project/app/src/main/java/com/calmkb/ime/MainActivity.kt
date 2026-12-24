@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.calmkb.ime.data.KeyboardAppearancePrefs
 import com.calmkb.ime.data.KeyboardStyle
 import com.calmkb.ime.data.KeyboardTheme
+import com.calmkb.ime.data.MyWords
 import com.calmkb.ime.data.SetupPrefs
 import com.calmkb.ime.data.UserWordLearner
 import com.calmkb.ime.databinding.ActivityMainBinding
@@ -167,6 +168,8 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, KeyboardHeightActivity::class.java))
         }
 
+        binding.btnMyWords.setOnClickListener { showMyWords() }
+
         binding.btnClearLearnedWords.setOnClickListener {
             wordLearner.clear()
             Toast.makeText(this, getString(R.string.learned_words_cleared), Toast.LENGTH_SHORT).show()
@@ -193,6 +196,25 @@ class MainActivity : AppCompatActivity() {
                 startModelDownload(chosen)
             }
         }
+    }
+
+    private fun showMyWords() {
+        val store = MyWords(this)
+        val input = EditText(this).apply {
+            hint = "One word or phrase per line, e.g. idk"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 6
+            maxLines = 10
+            setText(store.text())
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.my_words)
+            .setView(input)
+            .setPositiveButton("Save") { _, _ -> store.save(input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun wireSetupListeners() {
