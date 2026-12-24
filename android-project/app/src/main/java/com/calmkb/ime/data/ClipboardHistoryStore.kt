@@ -15,9 +15,9 @@ data class ClipboardEntry(
 /**
  * Persists the last 20 copied texts locally on device with pin and delete support.
  */
-class ClipboardHistoryStore(context: Context) {
+class ClipboardHistoryStore(context: Context, name: String = PREFS_NAME) {
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     fun load(): List<ClipboardEntry> {
         val raw = prefs.getString(KEY_ENTRIES, null) ?: return emptyList()
@@ -105,6 +105,7 @@ class ClipboardHistoryStore(context: Context) {
         private const val PREFS_NAME = "calmkeys_clipboard_history"
         private const val KEY_ENTRIES = "entries"
         const val MAX_ITEMS = 20
+        const val VOICE_HISTORY = "calmkeys_voice_history"
         const val DICTATION_CLIP_LABEL = "calmkeys_dictation_transcript"
     }
 }

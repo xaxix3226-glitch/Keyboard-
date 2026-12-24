@@ -1,0 +1,4 @@
+Word meanings: Open English WordNet, CC BY 4.0, https://github.com/globalwordnet/english-wordnet
+Emoji font: Noto Color Emoji, SIL Open Font License 1.1, https://github.com/googlefonts/noto-emoji
+Emoji grouping: googlefonts/emoji-metadata, Apache License 2.0
+Dictionary: SCOWL, see DICTIONARY_LICENSE.txt

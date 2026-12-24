@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.calmkb.ime.data.KeyboardAppearancePrefs
 import com.calmkb.ime.data.KeyboardStyle
 import com.calmkb.ime.data.KeyboardTheme
+import com.calmkb.ime.data.LineStore
 import com.calmkb.ime.data.MyWords
 import com.calmkb.ime.data.SetupPrefs
 import com.calmkb.ime.data.UserWordLearner
@@ -169,6 +170,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnMyWords.setOnClickListener { showMyWords() }
+        binding.btnPhrases.setOnClickListener {
+            showLineList(LineStore.PHRASES, "Quick phrases", "One phrase per line")
+        }
+        binding.btnShortForms.setOnClickListener {
+            showLineList(LineStore.SHORT_FORMS, "Short forms", "One per line, e.g. omw=on my way")
+        }
 
         binding.btnClearLearnedWords.setOnClickListener {
             wordLearner.clear()
@@ -200,19 +207,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMyWords() {
         val store = MyWords(this)
+        editList(getString(R.string.my_words), "One word or phrase per line, e.g. idk", store.text(), store::save)
+    }
+
+    private fun showLineList(name: String, title: String, hint: String) {
+        val store = LineStore(this, name)
+        editList(title, hint, store.text(), store::save)
+    }
+
+    private fun editList(title: String, hint: String, current: String, save: (String) -> Unit) {
         val input = EditText(this).apply {
-            hint = "One word or phrase per line, e.g. idk"
+            this.hint = hint
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             gravity = Gravity.TOP or Gravity.START
             minLines = 6
             maxLines = 10
-            setText(store.text())
+            setText(current)
         }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(R.string.my_words)
+            .setTitle(title)
             .setView(input)
-            .setPositiveButton("Save") { _, _ -> store.save(input.text.toString()) }
+            .setPositiveButton("Save") { _, _ -> save(input.text.toString()) }
             .setNegativeButton("Cancel", null)
             .show()
     }

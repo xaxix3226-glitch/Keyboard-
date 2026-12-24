@@ -21,6 +21,12 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.InputType
 import android.text.TextUtils
+import com.calmkb.ime.data.StarterPairs
+import com.calmkb.ime.data.Meanings
+import com.calmkb.ime.data.LineStore
+import android.view.ViewConfiguration
+import android.widget.BaseAdapter
+import android.widget.GridView
 import com.calmkb.ime.data.SpellChecker
 import com.calmkb.ime.data.MyWords
 import android.widget.HorizontalScrollView
@@ -71,7 +77,15 @@ class CalmKeyboardService : InputMethodService() {
         SYMBOLS_2,
         EMOJI,
         EDIT_TOOLS,
-        CLIPBOARD
+        CLIPBOARD,
+        VOICE_HISTORY,
+        PHRASES,
+        SHORT_FORMS,
+        SETTINGS,
+        MY_WORDS,
+        TEXT_TOOLS,
+        SPELLING,
+        MEANING
     }
 
     private enum class NumberPadKind {
@@ -103,6 +117,24 @@ class CalmKeyboardService : InputMethodService() {
     private lateinit var fixButton: TextView
     // Last "fix all", so a second press can put the original text back
     private var lastFix: Fix? = null
+    private lateinit var voiceStore: ClipboardHistoryStore
+    private lateinit var phrases: LineStore
+    private lateinit var shortForms: LineStore
+    private lateinit var meanings: Meanings
+    private var emojiGroup = 0
+    // The misspelled word shown in the SPELLING list, and the word shown in MEANING
+    private var spellingWord = ""
+    private var meaningWord = ""
+    private var meaningText = ""
+    private var meaningReturn = PanelMode.QWERTY
+    private var lastKeyTime = 0L
+    private val emojiFont by lazy { Typeface.createFromAsset(assets, "NotoColorEmoji.ttf") }
+    private val emojiGroups by lazy {
+        val paint = android.graphics.Paint().apply { typeface = emojiFont }
+        assets.open("emoji.txt").bufferedReader().readLines().map { line ->
+            line.substringBefore('\t') to line.substringAfter('\t').split(' ').filter { paint.hasGlyph(it) }
+        }
+    }
     private lateinit var appearancePrefs: KeyboardAppearancePrefs
     private lateinit var keyPopup: KeyPreviewPopup
     private lateinit var dictationEngine: MoonshineDictationEngine
@@ -197,6 +229,7 @@ class CalmKeyboardService : InputMethodService() {
             if (!dropDictationText) currentInputConnection?.finishComposingText()
             if (transcript.isNotEmpty()) {
                 lastDictationTranscript = transcript
+                if (!isPasswordField) voiceStore.add(transcript)
             }
             updateAutoCapitalize()
         }
@@ -237,6 +270,10 @@ class CalmKeyboardService : InputMethodService() {
         wordLearner = UserWordLearner(this)
         spellChecker = SpellChecker(this)
         myWords = MyWords(this)
+        voiceStore = ClipboardHistoryStore(this, ClipboardHistoryStore.VOICE_HISTORY)
+        phrases = LineStore(this, LineStore.PHRASES)
+        shortForms = LineStore(this, LineStore.SHORT_FORMS)
+        meanings = Meanings(this)
         appearancePrefs = KeyboardAppearancePrefs(this)
         keyPopup = KeyPreviewPopup(this)
         dictationEngine = MoonshineDictationEngine(this)
@@ -342,6 +379,7 @@ class CalmKeyboardService : InputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (dictationState == MoonshineDictationEngine.State.IDLE) {
+            checkTappedWord(oldSelStart, newSelStart, newSelEnd)
             updateAutoCapitalize()
             refreshTopBar()
         }
@@ -477,7 +515,7 @@ class CalmKeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(34))
             setOnClickListener {
                 vibrateLight()
-                panelMode = if (panelMode == PanelMode.EDIT_TOOLS || panelMode == PanelMode.CLIPBOARD) {
+                panelMode = if (panelMode in TOOL_PANELS) {
                     if (activeNumberPadKind != NumberPadKind.NONE) PanelMode.NUMBER_PAD else PanelMode.QWERTY
                 } else {
                     PanelMode.EDIT_TOOLS
@@ -526,7 +564,7 @@ class CalmKeyboardService : InputMethodService() {
     }
 
     private fun updateMenuButtonVisual() {
-        val active = panelMode == PanelMode.EDIT_TOOLS || panelMode == PanelMode.CLIPBOARD
+        val active = panelMode in TOOL_PANELS
         menuButton.setTextColor(if (active) currentTheme.enterFill else currentTheme.glyphMutedColor)
     }
 
@@ -596,7 +634,6 @@ class CalmKeyboardService : InputMethodService() {
             return
         }
 
-        if (showSpellingChips()) return
         if (isEmailField && showEmailChips()) return
 
         if (lastDictationTranscript.isNotEmpty()) {
@@ -637,6 +674,10 @@ class CalmKeyboardService : InputMethodService() {
                     vibrateLight()
                     applySuggestion(currentWord, suggestion)
                 }
+                setOnLongClickListener {
+                    showMeaning(suggestion)
+                    true
+                }
             }
             topBarCenter.addView(chip)
         }
@@ -644,55 +685,6 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun isMisspelled(word: String): Boolean =
         !isLiteralField && !spellChecker.isCorrect(word) && !myWords.contains(word)
-
-    /** Replacement chips for a misspelled word at the cursor. Returns false if there is nothing to show. */
-    private fun showSpellingChips(): Boolean {
-        val ic = currentInputConnection ?: return false
-        if (!ic.getSelectedText(0).isNullOrEmpty()) return false
-        val before = TRAILING_WORD.find(ic.getTextBeforeCursor(32, 0) ?: "")?.value.orEmpty()
-        val after = LEADING_WORD.find(ic.getTextAfterCursor(32, 0) ?: "")?.value.orEmpty()
-        val word = before + after
-        if (!isMisspelled(word)) return false
-        // While still typing at the end of a word, leave completions alone
-        if (after.isEmpty() && buildLearnedSuggestions(word, 1).isNotEmpty()) return false
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun chip(label: String, color: Int, onTap: () -> Unit) = row.addView(TextView(this).apply {
-            text = label
-            setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40))
-            setOnClickListener {
-                vibrateLight()
-                onTap()
-            }
-        })
-        chip("+ Save \"$word\"", currentTheme.enterFill) {
-            myWords.add(word)
-            refreshTopBar()
-        }
-        // The full search is only worth it once the cursor is inside the word or the word looks finished
-        if (after.isNotEmpty() || before.length >= 4) {
-            spellChecker.suggestions(word, 6).forEach { replacement ->
-                chip(replacement, currentTheme.glyphColor) {
-                    currentInputConnection?.let {
-                        it.beginBatchEdit()
-                        it.deleteSurroundingText(before.length, after.length)
-                        it.commitText(replacement, 1)
-                        it.endBatchEdit()
-                    }
-                    refreshTopBar()
-                }
-            }
-        }
-        topBarCenter.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-        })
-        return true
-    }
 
     /** One-tap saved email addresses in email boxes. */
     private fun showEmailChips(): Boolean {
@@ -811,7 +803,8 @@ class CalmKeyboardService : InputMethodService() {
         if (currentWord.isEmpty()) {
             val prevWord = getPreviousWordBeforeSpace()
             if (!isPasswordField) {
-                wordLearner.suggestNextWords(prevWord, limit).forEach { out.add(it) }
+                wordLearner.learnedAfter(prevWord, limit).forEach { out.add(it) }
+                StarterPairs.after(prevWord).forEach { if (out.size < limit) out.add(it) }
             }
             if (out.size < limit) {
                 dictionary.suggest("", limit).forEach {
@@ -895,7 +888,15 @@ class CalmKeyboardService : InputMethodService() {
             PanelMode.SYMBOLS_2 -> buildSymbolsPanel(page = 2)
             PanelMode.EMOJI -> buildEmojiPanel()
             PanelMode.EDIT_TOOLS -> buildEditToolsPanel()
-            PanelMode.CLIPBOARD -> buildClipboardHistoryPanel()
+            PanelMode.CLIPBOARD -> buildHistoryPanel(clipboardStore, getString(R.string.clipboard_history))
+            PanelMode.VOICE_HISTORY -> buildHistoryPanel(voiceStore, "Voice history")
+            PanelMode.PHRASES -> buildPhrasesPanel()
+            PanelMode.SHORT_FORMS -> buildShortFormsPanel()
+            PanelMode.SETTINGS -> buildSettingsPanel()
+            PanelMode.MY_WORDS -> buildMyWordsPanel()
+            PanelMode.TEXT_TOOLS -> buildTextToolsPanel()
+            PanelMode.SPELLING -> buildSpellingPanel()
+            PanelMode.MEANING -> buildMeaningPanel()
         }
         bodyContainer.addView(view)
     }
@@ -1167,11 +1168,11 @@ class CalmKeyboardService : InputMethodService() {
                 renderCurrentPanel()
             })
             if (isSplit) {
-                addView(createActionKey("", weight = 3.1f, alt = false) { handleSpacePress() })
+                addView(createSpaceKey(3.1f) { handleSpacePress() })
                 addView(splitGapView())
-                addView(createActionKey("", weight = 3.1f, alt = false) { handleSpacePress() })
+                addView(createSpaceKey(3.1f) { handleSpacePress() })
             } else {
-                addView(createActionKey("", weight = 6.4f, alt = false) { handleSpacePress() })
+                addView(createSpaceKey(6.4f) { handleSpacePress() })
             }
             addView(createActionKey("◄", weight = 0.95f, alt = true) { moveCursor(KeyEvent.KEYCODE_DPAD_LEFT) })
             addView(createActionKey("►", weight = 0.95f, alt = true) { moveCursor(KeyEvent.KEYCODE_DPAD_RIGHT) })
@@ -1261,7 +1262,7 @@ class CalmKeyboardService : InputMethodService() {
                 renderCurrentPanel()
             })
             addView(createCharKey(",", null, weight = 0.9f))
-            addView(createActionKey("", weight = 5.4f, alt = false) { commitText(" ") })
+            addView(createSpaceKey(5.4f) { commitText(" ") })
             addView(createCharKey(".", null, weight = 0.9f))
             addView(createActionKey("◄", weight = 0.9f, alt = true) { moveCursor(KeyEvent.KEYCODE_DPAD_LEFT) })
             addView(createActionKey("►", weight = 0.9f, alt = true) { moveCursor(KeyEvent.KEYCODE_DPAD_RIGHT) })
@@ -1272,123 +1273,333 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun buildEmojiPanel(): View {
         val column = createKeyColumn()
-        val scroll = ScrollView(this).apply {
+        val recent = getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+            .getString(KEY_RECENT_EMOJI, "").orEmpty().split(' ').filter { it.isNotEmpty() }
+        val groups = listOf("Recent" to recent) + emojiGroups
+        if (emojiGroup == 0 && recent.isEmpty()) emojiGroup = 1
+
+        column.addView(createRow(wrapHeight = true).apply {
+            TAB_ICONS.forEachIndexed { index, icon ->
+                addView(TextView(this@CalmKeyboardService).apply {
+                    text = icon
+                    typeface = emojiFont
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                    gravity = Gravity.CENTER
+                    contentDescription = groups[index].first
+                    if (index == emojiGroup) background = roundedBg(currentTheme.letterKeyFill, dp(8).toFloat())
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+                    setOnClickListener {
+                        vibrateLight()
+                        emojiGroup = index
+                        renderCurrentPanel()
+                    }
+                })
+            }
+        })
+
+        val items = groups[emojiGroup].second
+        column.addView(GridView(this).apply {
+            numColumns = 8
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        EMOJIS.chunked(8).forEach { rowEmojis ->
-            grid.addView(createRow(wrapHeight = true).apply {
-                rowEmojis.forEach { emoji ->
-                    addView(createCharKey(emoji, null, weight = 1f, heightDp = 42))
+            adapter = object : BaseAdapter() {
+                override fun getCount() = items.size
+                override fun getItem(position: Int) = items[position]
+                override fun getItemId(position: Int) = position.toLong()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                    val cell = convertView as? TextView ?: TextView(this@CalmKeyboardService).apply {
+                        typeface = emojiFont
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(7), 0, dp(7))
+                    }
+                    cell.text = items[position]
+                    return cell
                 }
-            })
-        }
-        scroll.addView(grid)
-        column.addView(scroll)
+            }
+            setOnItemClickListener { _, _, position, _ ->
+                vibrateLight()
+                pickEmoji(items[position], recent)
+            }
+        })
 
         column.addView(createRow(wrapHeight = true).apply {
             addView(createActionKey("ABC", weight = 1.5f, alt = true, heightDp = 42) {
                 panelMode = PanelMode.QWERTY
                 renderCurrentPanel()
             })
-            addView(createActionKey("", weight = 3.2f, alt = false, heightDp = 42) { commitText(" ") })
+            addView(createSpaceKey(3.2f, heightDp = 42) { commitText(" ") })
             addView(createBackspaceKey(weight = 1.5f, heightDp = 42))
         })
         return column
     }
 
+    private fun pickEmoji(emoji: String, recent: List<String>) {
+        commitText(emoji)
+        getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_RECENT_EMOJI, (listOf(emoji) + (recent - emoji)).take(32).joinToString(" "))
+            .apply()
+    }
+
     private fun buildEditToolsPanel(): View {
         val column = createKeyColumn().apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }
 
-        column.addView(createRow().apply {
-            addView(createActionKey("← ${getString(R.string.back)}", weight = 1.2f, alt = true) {
-                panelMode = PanelMode.QWERTY
+        // Small editing row
+        column.addView(createRow(wrapHeight = true).apply {
+            fun small(label: String, onTap: () -> Unit) =
+                addView(createActionKey(label, weight = 1f, alt = true, heightDp = 38, onClick = onTap))
+            small("All") { currentInputConnection?.performContextMenuAction(android.R.id.selectAll) }
+            small(getString(R.string.copy)) { performNormalCopy() }
+            small(getString(R.string.cut)) { performNormalCut() }
+            small(getString(R.string.paste)) { currentInputConnection?.performContextMenuAction(android.R.id.paste) }
+            small("↶") { currentInputConnection?.performContextMenuAction(android.R.id.undo) }
+            small("↷") { currentInputConnection?.performContextMenuAction(android.R.id.redo) }
+        })
+
+        fun tile(row: LinearLayout, label: String, mode: PanelMode, big: Boolean = false) {
+            row.addView(createActionKey(label, weight = 1f, accent = big) {
+                panelMode = mode
                 renderCurrentPanel()
             })
-            val vibLabel = "${getString(R.string.vibration)}: ${if (vibrationEnabled) "On" else "Off"}"
-            addView(createActionKey(vibLabel, weight = 1.2f, alt = true, active = vibrationEnabled) {
-                vibrationEnabled = !vibrationEnabled
-                getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY_VIBRATION, vibrationEnabled).apply()
-                renderCurrentPanel()
-            })
-        })
-
+        }
         column.addView(createRow().apply {
-            addView(createActionKey(getString(R.string.select_all), weight = 1f) {
-                currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
-            })
-            addView(createActionKey(getString(R.string.copy), weight = 1f) { performNormalCopy() })
-            addView(createActionKey(getString(R.string.cut), weight = 1f) { performNormalCut() })
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f)
+            tile(this, "📋 Clipboard", PanelMode.CLIPBOARD, big = true)
+            tile(this, "🎙 Voice history", PanelMode.VOICE_HISTORY, big = true)
         })
-
         column.addView(createRow().apply {
-            addView(createActionKey(getString(R.string.paste), weight = 1f) {
-                currentInputConnection?.performContextMenuAction(android.R.id.paste)
-            })
-            addView(createActionKey(getString(R.string.undo), weight = 1f) {
-                currentInputConnection?.performContextMenuAction(android.R.id.undo)
-            })
-            addView(createActionKey(getString(R.string.redo), weight = 1f) {
-                currentInputConnection?.performContextMenuAction(android.R.id.redo)
-            })
+            tile(this, "Quick phrases", PanelMode.PHRASES)
+            tile(this, "Short forms", PanelMode.SHORT_FORMS)
         })
-
         column.addView(createRow().apply {
-            addView(createActionKey(getString(R.string.clipboard_history), weight = 1f, accent = true, pill = true) {
-                panelMode = PanelMode.CLIPBOARD
-                renderCurrentPanel()
-            })
+            tile(this, "Settings", PanelMode.SETTINGS)
+            tile(this, "My words", PanelMode.MY_WORDS)
+            tile(this, "Text tools", PanelMode.TEXT_TOOLS)
         })
-
         return column
     }
 
-    private fun buildClipboardHistoryPanel(): View {
+    /** A title with a Back button above a vertically scrolling list. */
+    private fun listPanel(title: String, back: PanelMode, fill: (LinearLayout) -> Unit): View {
         val column = createKeyColumn().apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }
-
         column.addView(createRow(wrapHeight = true).apply {
             addView(createActionKey("← ${getString(R.string.back)}", weight = 1f, alt = true, heightDp = 40) {
-                panelMode = PanelMode.EDIT_TOOLS
+                panelMode = back
                 renderCurrentPanel()
             })
-            addView(TextView(this@CalmKeyboardService).apply {
-                text = getString(R.string.clipboard_history)
-                setTextColor(currentTheme.glyphColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
+            addView(statusText(title).apply {
+                maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, dp(40), 2.2f)
             })
         })
-
-        val entries = clipboardStore.load()
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(2), dp(4), dp(2), dp(4))
         }
-
-        if (entries.isEmpty()) {
-            list.addView(TextView(this).apply {
-                text = getString(R.string.empty_clipboard)
-                setTextColor(currentTheme.glyphMutedColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(40), dp(12), dp(40))
-            })
-        } else {
-            entries.forEach { entry -> list.addView(buildClipboardRow(entry)) }
-        }
-
-        scroll.addView(list)
-        column.addView(scroll)
+        fill(list)
+        column.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(list)
+        })
         return column
     }
 
-    private fun buildClipboardRow(entry: ClipboardEntry): View {
+    private fun LinearLayout.addRow(label: String, onLong: (() -> Unit)? = null, onTap: () -> Unit = {}) {
+        addView(statusText(label).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = roundedBg(currentTheme.letterKeyFill, dp(10).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(5) }
+            setOnClickListener {
+                vibrateLight()
+                onTap()
+            }
+            if (onLong != null) setOnLongClickListener {
+                vibrateLight()
+                onLong()
+                true
+            }
+        })
+    }
+
+    private fun backToTyping() {
+        panelMode = if (activeNumberPadKind != NumberPadKind.NONE) PanelMode.NUMBER_PAD else PanelMode.QWERTY
+        renderCurrentPanel()
+    }
+
+    private fun buildHistoryPanel(store: ClipboardHistoryStore, title: String): View =
+        listPanel(title, PanelMode.EDIT_TOOLS) { list ->
+            val entries = store.load()
+            if (entries.isEmpty()) list.addView(statusText("Nothing saved yet"))
+            entries.forEach { entry -> list.addView(buildClipboardRow(entry, store)) }
+        }
+
+    private fun buildPhrasesPanel(): View = listPanel("Quick phrases", PanelMode.EDIT_TOOLS) { list ->
+        list.addRow("+ Save selected text") {
+            val selected = currentInputConnection?.getSelectedText(0)?.toString().orEmpty()
+            if (selected.isBlank() || isPasswordField) {
+                showTransientTopBarMessage("Select some text first")
+            } else {
+                phrases.add(selected)
+                renderCurrentPanel()
+            }
+        }
+        if (phrases.lines().isEmpty()) list.addView(statusText("Or add phrases in the CalmKeys app. Hold one to delete it."))
+        phrases.lines().forEach { phrase ->
+            list.addRow(phrase, onLong = { phrases.remove(phrase); renderCurrentPanel() }) {
+                commitText(phrase)
+                backToTyping()
+            }
+        }
+    }
+
+    private fun buildShortFormsPanel(): View = listPanel("Short forms", PanelMode.EDIT_TOOLS) { list ->
+        val forms = shortForms.shortForms()
+        if (forms.isEmpty()) list.addView(statusText("Add them in the CalmKeys app, like omw=on my way"))
+        forms.forEach { (short, long) ->
+            list.addRow("$short  →  $long") {
+                commitText(long)
+                backToTyping()
+            }
+        }
+    }
+
+    private fun buildMyWordsPanel(): View = listPanel("My words · hold to delete", PanelMode.EDIT_TOOLS) { list ->
+        val words = myWords.text().split('\n').filter { it.isNotBlank() }
+        if (words.isEmpty()) list.addView(statusText("No saved words yet"))
+        words.forEach { word ->
+            list.addRow(word, onLong = {
+                myWords.save(words.filter { it != word }.joinToString("\n"))
+                renderCurrentPanel()
+            })
+        }
+    }
+
+    private fun buildTextToolsPanel(): View = listPanel("Select text, then tap", PanelMode.EDIT_TOOLS) { list ->
+        fun tool(label: String, change: (String) -> String) = list.addRow(label) {
+            val ic = currentInputConnection
+            val selected = ic?.getSelectedText(0)?.toString().orEmpty()
+            if (ic == null || selected.isEmpty()) {
+                showTransientTopBarMessage("Select some text first")
+            } else {
+                ic.commitText(change(selected), 1)
+            }
+        }
+        tool("UPPERCASE") { it.uppercase() }
+        tool("lowercase") { it.lowercase() }
+        tool("Title Case") { text ->
+            Regex("[\\p{L}\\p{M}']+").replace(text.lowercase()) { m -> m.value.replaceFirstChar { it.uppercase() } }
+        }
+    }
+
+    private fun buildSettingsPanel(): View = listPanel("Settings", PanelMode.EDIT_TOOLS) { list ->
+        fun changed() {
+            applyAppearanceSettings()
+            renderCurrentPanel()
+            refreshTopBar()
+        }
+        val landscape = appearancePrefs.isCurrentlyLandscape(this)
+        val height = appearancePrefs.getHeightPercent(landscape)
+        list.addRow("Theme: ${currentTheme.label}") {
+            val all = KeyboardTheme.entries
+            appearancePrefs.setTheme(all[(currentTheme.ordinal + 1) % all.size])
+            changed()
+        }
+        list.addRow("Style: ${currentStyle.label}") {
+            val all = KeyboardStyle.entries
+            appearancePrefs.setStyle(all[(currentStyle.ordinal + 1) % all.size])
+            changed()
+        }
+        list.addRow("Taller ($height%)") { appearancePrefs.setHeightPercent(landscape, height + 3); changed() }
+        list.addRow("Shorter ($height%)") { appearancePrefs.setHeightPercent(landscape, height - 3); changed() }
+        list.addRow("One-handed: ${if (currentStyle == KeyboardStyle.ONE_HANDED) "On" else "Off"}") {
+            appearancePrefs.setStyle(
+                if (currentStyle == KeyboardStyle.ONE_HANDED) KeyboardStyle.FROST_GLASS else KeyboardStyle.ONE_HANDED
+            )
+            changed()
+        }
+        list.addRow("${getString(R.string.vibration)}: ${if (vibrationEnabled) "On" else "Off"}") {
+            vibrationEnabled = !vibrationEnabled
+            getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_VIBRATION, vibrationEnabled).apply()
+            renderCurrentPanel()
+        }
+    }
+
+    /** Opens the word list when the user taps into a misspelled word, closes it when they move away. */
+    private fun checkTappedWord(oldStart: Int, newStart: Int, newEnd: Int) {
+        val tapped = newStart == newEnd && kotlin.math.abs(newStart - oldStart) > 1 &&
+            android.os.SystemClock.uptimeMillis() - lastKeyTime > 500L
+        if (!tapped) return
+        val word = wordAtCursor().let { it.first + it.second }
+        if (isMisspelled(word) && (panelMode == PanelMode.QWERTY || panelMode == PanelMode.SPELLING)) {
+            spellingWord = word
+            panelMode = PanelMode.SPELLING
+            renderCurrentPanel()
+        } else if (panelMode == PanelMode.SPELLING) {
+            backToTyping()
+        }
+    }
+
+    private fun wordAtCursor(): Pair<String, String> {
+        val ic = currentInputConnection ?: return "" to ""
+        val before = TRAILING_WORD.find(ic.getTextBeforeCursor(32, 0) ?: "")?.value.orEmpty()
+        val after = LEADING_WORD.find(ic.getTextAfterCursor(32, 0) ?: "")?.value.orEmpty()
+        return before to after
+    }
+
+    private fun buildSpellingPanel(): View =
+        listPanel("\"$spellingWord\" · hold for meaning", PanelMode.QWERTY) { list ->
+            spellChecker.suggestions(spellingWord, 6).forEach { replacement ->
+                list.addRow(replacement, onLong = { showMeaning(replacement) }) {
+                    val (before, after) = wordAtCursor()
+                    if (before + after == spellingWord) {
+                        currentInputConnection?.let {
+                            it.beginBatchEdit()
+                            it.deleteSurroundingText(before.length, after.length)
+                            it.commitText(replacement, 1)
+                            it.endBatchEdit()
+                        }
+                    }
+                    backToTyping()
+                }
+            }
+            list.addRow("+ Save \"$spellingWord\" to My words") {
+                myWords.add(spellingWord)
+                backToTyping()
+            }
+        }
+
+    private fun showMeaning(word: String) {
+        vibrateLight()
+        meaningWord = word
+        meaningText = "Looking up…"
+        if (panelMode != PanelMode.MEANING) meaningReturn = panelMode
+        panelMode = PanelMode.MEANING
+        renderCurrentPanel()
+        Thread {
+            val found = meanings.lookup(word) ?: "No meaning found for this word."
+            mainHandler.post {
+                if (meaningWord == word && panelMode == PanelMode.MEANING) {
+                    meaningText = found
+                    renderCurrentPanel()
+                }
+            }
+        }.start()
+    }
+
+    private fun buildMeaningPanel(): View = listPanel(meaningWord, meaningReturn) { list ->
+        list.addView(statusText(meaningText.replace(" • ", "\n\n")).apply { setPadding(dp(10), dp(8), dp(10), dp(12)) })
+        list.addView(statusText("Source: Open English WordNet (CC BY 4.0)").apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(currentTheme.glyphMutedColor)
+        })
+    }
+
+    private fun buildClipboardRow(entry: ClipboardEntry, store: ClipboardHistoryStore): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1410,7 +1621,7 @@ class CalmKeyboardService : InputMethodService() {
             }
             setOnLongClickListener {
                 vibrateLight()
-                showClipboardEntryMenu(entry)
+                showClipboardEntryMenu(entry, store)
                 true
             }
         }
@@ -1435,14 +1646,14 @@ class CalmKeyboardService : InputMethodService() {
         return row
     }
 
-    private fun showClipboardEntryMenu(entry: ClipboardEntry) {
+    private fun showClipboardEntryMenu(entry: ClipboardEntry, store: ClipboardHistoryStore) {
         val pinLabel = getString(if (entry.pinned) R.string.unpin else R.string.pin)
         val options = arrayOf(pinLabel, getString(R.string.delete))
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> clipboardStore.togglePin(entry.id)
-                    1 -> clipboardStore.delete(entry.id)
+                    0 -> store.togglePin(entry.id)
+                    1 -> store.delete(entry.id)
                 }
                 renderCurrentPanel()
             }
@@ -1614,6 +1825,41 @@ class CalmKeyboardService : InputMethodService() {
                 }
                 else -> false
             }
+        }
+        return key
+    }
+
+    /** Space bar: tap for a space, slide sideways to move the cursor. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createSpaceKey(weight: Float, heightDp: Int = 0, onTap: () -> Unit): KeyboardKeyView {
+        val key = createActionKey("", weight = weight, heightDp = heightDp, onClick = onTap)
+        var lastX = 0f
+        var slid = false
+        key.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x
+                    slid = false
+                    key.isKeyPressed = true
+                    vibrateLight()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val step = dp(if (slid) 12 else 22).toFloat()
+                    val dx = event.x - lastX
+                    if (kotlin.math.abs(dx) >= step) {
+                        slid = true
+                        lastX = event.x
+                        lastKeyTime = android.os.SystemClock.uptimeMillis()
+                        moveCursor(if (dx > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    key.isKeyPressed = false
+                    if (!slid) onTap()
+                }
+                MotionEvent.ACTION_CANCEL -> key.isKeyPressed = false
+            }
+            true
         }
         return key
     }
@@ -1798,6 +2044,15 @@ class CalmKeyboardService : InputMethodService() {
 
     private fun applyAutocorrectBeforeSeparator(): String {
         val word = getCurrentWordBeforeCursor()
+        if (!isLiteralField) {
+            shortForms.shortForms()[word.lowercase()]?.let { long ->
+                val expanded = if (word.first().isUpperCase()) long.replaceFirstChar { it.uppercase() } else long
+                currentInputConnection?.deleteSurroundingText(word.length, 0)
+                currentInputConnection?.commitText(expanded, 1)
+                // Nothing to learn or underline
+                return ""
+            }
+        }
         if (isLiteralField || word.length < 2 || myWords.contains(word)) return word
         val correction = dictionary.autocorrect(word) ?: return word
         if (correction != word) {
@@ -1832,6 +2087,7 @@ class CalmKeyboardService : InputMethodService() {
     }
 
     private fun vibrateLight() {
+        lastKeyTime = android.os.SystemClock.uptimeMillis()
         if (!vibrationEnabled) return
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -1900,11 +2156,12 @@ class CalmKeyboardService : InputMethodService() {
             listOf("%", "©", "®", "™", "✓", "…")
         )
 
-        private val EMOJIS = listOf(
-            "😀", "😃", "😄", "😁", "😊", "😉", "😍", "🤔",
-            "😎", "😇", "😴", "😅", "😂", "🥲", "😌", "🙏",
-            "👍", "👎", "👏", "🙌", "🤝", "✌️", "👌", "💪",
-            "❤️", "💙", "💚", "✨", "🎯", "🔥", "⭐", "🎉"
+        private const val KEY_RECENT_EMOJI = "recent_emoji"
+        // Recent, then the groups in emoji.txt
+        private val TAB_ICONS = listOf("🕘", "😀", "👋", "🐻", "🍔", "🚗", "⚽", "💡", "🔣", "🏁")
+        private val TOOL_PANELS = setOf(
+            PanelMode.EDIT_TOOLS, PanelMode.CLIPBOARD, PanelMode.VOICE_HISTORY, PanelMode.PHRASES,
+            PanelMode.SHORT_FORMS, PanelMode.SETTINGS, PanelMode.MY_WORDS, PanelMode.TEXT_TOOLS
         )
     }
 }

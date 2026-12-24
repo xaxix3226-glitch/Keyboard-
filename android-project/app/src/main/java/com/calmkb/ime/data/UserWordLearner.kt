@@ -78,6 +78,10 @@ class UserWordLearner(context: Context) {
         return results.toList()
     }
 
+    /** Only words that have actually followed [prevWord]. */
+    fun learnedAfter(prevWord: String, limit: Int): List<String> =
+        bigramCounts[prevWord.lowercase()]?.entries?.sortedByDescending { it.value }?.take(limit)?.map { it.key }.orEmpty()
+
     fun clear() {
         wordCounts.clear()
         bigramCounts.clear()

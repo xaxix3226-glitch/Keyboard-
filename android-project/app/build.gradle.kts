@@ -7,6 +7,9 @@ android {
     namespace = "com.calmkb.ime"
     compileSdk = 35
 
+    // The emoji font is read straight from the APK
+    androidResources { noCompress += "ttf" }
+
     defaultConfig {
         applicationId = "com.calmkb.ime"
         minSdk = 26
