@@ -20,6 +20,20 @@ class MyWords(context: Context) {
 
     fun add(word: String) = save(text() + "\n" + word)
 
+    /** Saves an unknown word once it has been typed [USES_TO_SAVE] times, so one-off typos are not kept. */
+    fun noticeUnknown(word: String) {
+        val key = "count_" + word.lowercase()
+        val uses = prefs.getInt(key, 0) + 1
+        if (uses >= USES_TO_SAVE) {
+            prefs.edit().remove(key).apply()
+            add(word)
+        } else {
+            prefs.edit().putInt(key, uses).apply()
+        }
+    }
+
+    fun emails(): List<String> = text().split('\n').filter { '@' in it && ' ' !in it }
+
     fun contains(word: String): Boolean {
         val target = word.lowercase()
         return WORD.findAll(text()).any { it.value.lowercase() == target }
@@ -27,6 +41,7 @@ class MyWords(context: Context) {
 
     private companion object {
         const val KEY = "entries"
+        const val USES_TO_SAVE = 3
         val WORD = Regex("[\\p{L}\\p{M}']+")
     }
 }

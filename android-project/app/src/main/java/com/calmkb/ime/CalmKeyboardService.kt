@@ -131,6 +131,7 @@ class CalmKeyboardService : InputMethodService() {
     private var isPasswordField: Boolean = false
     // Passwords, email and web addresses: type exactly what is pressed
     private var isLiteralField: Boolean = false
+    private var isEmailField: Boolean = false
     // Set when the keyboard closes mid-dictation, so late text never lands in another field
     private var dropDictationText: Boolean = false
     private var activeNumberPadKind: NumberPadKind = NumberPadKind.NONE
@@ -296,6 +297,7 @@ class CalmKeyboardService : InputMethodService() {
         super.onStartInputView(info, restarting)
         isPasswordField = checkIsPasswordField(info)
         isLiteralField = isPasswordField || checkIsAddressField(info)
+        isEmailField = checkIsEmailField(info)
         lastFix = null
         activeNumberPadKind = detectNumberPadKind(info)
         dictationEngine.warmUpInBackground()
@@ -387,6 +389,14 @@ class CalmKeyboardService : InputMethodService() {
             InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
             else -> false
         }
+    }
+
+    private fun checkIsEmailField(info: EditorInfo?): Boolean {
+        val inputType = info?.inputType ?: return false
+        if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
     }
 
     private fun checkIsAddressField(info: EditorInfo?): Boolean {
@@ -587,6 +597,7 @@ class CalmKeyboardService : InputMethodService() {
         }
 
         if (showSpellingChips()) return
+        if (isEmailField && showEmailChips()) return
 
         if (lastDictationTranscript.isNotEmpty()) {
             val copyBtn = TextView(this).apply {
@@ -681,6 +692,33 @@ class CalmKeyboardService : InputMethodService() {
             addView(row)
         })
         return true
+    }
+
+    /** One-tap saved email addresses in email boxes. */
+    private fun showEmailChips(): Boolean {
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val typed = before.takeLastWhile { !it.isWhitespace() }
+        val matches = myWords.emails()
+            .filter { it.startsWith(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }
+            .take(2)
+        matches.forEach { email ->
+            topBarCenter.addView(statusText(email).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener {
+                    vibrateLight()
+                    currentInputConnection?.let {
+                        it.beginBatchEdit()
+                        it.deleteSurroundingText(typed.length, 0)
+                        it.commitText(email, 1)
+                        it.endBatchEdit()
+                    }
+                    refreshTopBar()
+                }
+            })
+        }
+        return matches.isNotEmpty()
     }
 
     /** Re-commits the word before the cursor with a spelling underline (in apps that support it). */
@@ -1734,7 +1772,11 @@ class CalmKeyboardService : InputMethodService() {
     }
 
     private fun learnCommittedWord(word: String) {
-        if (isLiteralField || word.isBlank() || isMisspelled(word)) return
+        if (isLiteralField || word.isBlank()) return
+        if (isMisspelled(word)) {
+            myWords.noticeUnknown(word)
+            return
+        }
         val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
         val withoutCurrent = before.removeSuffix(word).trimEnd()
         val prevWord = Regex("([A-Za-z']+)$").find(withoutCurrent)?.value.orEmpty()
